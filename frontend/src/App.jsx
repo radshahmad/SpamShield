@@ -10,10 +10,12 @@ export default function App() {
   const [email, setEmail] = useState("");
   const [url, setUrl] = useState("");
   const [result, setResult] = useState(null);
+  const [urlResult, setUrlResult] = useState(null);
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
   const [token, setToken] = useState(localStorage.getItem("spamshield-token") || "");
   const [user, setUser] = useState(null);
+  const [uploadedFile, setUploadedFile] = useState(null);
   const [history, setHistory] = useState([]);
   const [authOpen, setAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState("login");
@@ -39,24 +41,57 @@ export default function App() {
     if (response.ok) setHistory(await response.json());
   };
   const analyzeEmail = async () => {
-    if (!email.trim()) return setMessage("Please paste an email or upload a file first.");
+    if (!email.trim()) {
+      setMessage("Please paste an email or upload a file first.");
+      return;
+    }
+
     setLoading(true);
     setMessage("");
     setResult(null);
+
     try {
-      const response = await fetch(`${API}/predict`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...authHeaders(token)
-        },
-        body: JSON.stringify({
-          email
-        })
-      });
+      let response;
+
+      if (uploadedFile && uploadedFile.name.toLowerCase().endsWith(".eml")) {
+        const formData = new FormData();
+        formData.append("file", uploadedFile);
+
+        response = await fetch(`${API}/predict-eml`, {
+          method: "POST",
+          headers: authHeaders(token),
+          body: formData,
+        });
+      } else {
+        response = await fetch(`${API}/predict`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...authHeaders(token),
+          },
+          body: JSON.stringify({ email: email.trim() }),
+        });
+      }
+
       const data = await response.json();
-      if (!response.ok) throw new Error(data.detail);
+
+      if (!response.ok) {
+        const detail = data.detail;
+        const errorMessage =
+          typeof detail === "string"
+            ? detail
+            : Array.isArray(detail)
+              ? detail
+                  .map((item) => item.msg || JSON.stringify(item))
+                  .join(", ")
+              : JSON.stringify(detail);
+
+        throw new Error(errorMessage || "Email analysis failed.");
+      }
+
       setResult(data);
+      setMessage("Email analyzed successfully.");
+
       loadHistory();
     } catch (error) {
       setMessage(error.message || "Could not reach the API.");
@@ -64,35 +99,94 @@ export default function App() {
       setLoading(false);
     }
   };
-  const uploadEmail = async event => {
+
+  const analyzeURL = async () => {
+    if (!url.trim()) {
+      return setMessage("Please paste a URL first.");
+    }
+
+    setLoading(true);
+    setMessage("");
+    setUrlResult(null);
+
+    try {
+      const response = await fetch(`${API}/predict-url`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders(token),
+        },
+        body: JSON.stringify({
+          url: url.trim(),
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.detail || "URL analysis failed.");
+      }
+
+      setUrlResult(data);
+    } catch (error) {
+      setMessage(error.message || "Could not reach the API.");
+    } finally {
+      setLoading(false);
+    }
+  };
+  
+  const uploadEmail = async (event) => {
     const file = event.target.files?.[0];
     event.target.value = "";
+
     if (!file) return;
-    if (!/\.(txt|eml)$/i.test(file.name)) return setMessage("Please upload a .txt or .eml file.");
-    if (file.size > 1024 * 1024) return setMessage("File size must be less than 1 MB.");
+
+    if (!/\.(txt|eml)$/i.test(file.name)) {
+      return setMessage("Please upload a .txt or .eml file.");
+    }
+
+    if (file.size > 1024 * 1024) {
+      return setMessage("File size must be less than 1 MB.");
+    }
+
     setMessage("");
     setResult(null);
+    setUploadedFile(file);
+
     if (/\.txt$/i.test(file.name)) {
-      const reader = new FileReader();
-      reader.onload = loadEvent => {
-        setEmail(loadEvent.target.result);
-        setMessage(`Loaded: ${file.name}`);
-      };
-      reader.onerror = () => setMessage("Unable to read this TXT file.");
-      reader.readAsText(file);
+      try {
+        const text = await file.text();
+
+        setEmail(text);
+        setMessage(`Loaded: ${file.name}. Click Analyze email to scan.`);
+      } catch {
+        setMessage("Unable to read this TXT file.");
+      }
+
       return;
     }
+
     setLoading(true);
+
     try {
       const formData = new FormData();
       formData.append("file", file);
+
       const response = await fetch(`${API}/predict-eml`, {
         method: "POST",
         headers: authHeaders(token),
-        body: formData
+        body: formData,
       });
+
       const data = await response.json();
-      if (!response.ok) throw new Error(data.detail);
+
+      if (!response.ok) {
+        const detail = data.detail;
+        throw new Error(
+          typeof detail === "string" ? detail : JSON.stringify(detail),
+        );
+      }
+
       setResult(data);
       setEmail(`Subject: ${data.subject || ""}\nFrom: ${data.sender || ""}`);
       setMessage(`Analyzed: ${file.name}`);
@@ -171,42 +265,66 @@ export default function App() {
     link.click();
     URL.revokeObjectURL(link.href);
   };
-  return <>
-    <Header user={user} onHome={() => setPage("home")} onAuth={() => setAuthOpen(true)} onLogout={logout} />
-    {page === "home" && <Home setPage={setPage} />}
-    {page === "email" && <EmailPage {...{
-      email,
-      setEmail,
-      uploadEmail,
-      analyzeEmail,
-      loading,
-      message,
-      result,
-      feedback,
-      downloadReport,
-      user,
-      history,
-      loadHistory,
-      setPage
-    }} />}
-    {page === "url" && <UrlPage {...{
-      url,
-      setUrl,
-      message,
-      setMessage,
-      setPage
-    }} />}
-    <AuthModal {...{
-      authOpen,
-      setAuthOpen,
-      authMode,
-      setAuthMode,
-      credentials,
-      setCredentials,
-      submitAuth,
-      loading
-    }} />
-  </>;
+  return (
+    <>
+      <Header
+        user={user}
+        onHome={() => setPage("home")}
+        onAuth={() => setAuthOpen(true)}
+        onLogout={logout}
+      />
+      {page === "home" && <Home setPage={setPage} />}
+      {page === "email" && (
+        <EmailPage
+          {...{
+            email,
+            setEmail,
+            uploadEmail,
+            analyzeEmail,
+            loading,
+            message,
+            result,
+            feedback,
+            downloadReport,
+            setUploadedFile,
+            user,
+            history,
+            loadHistory,
+            setPage,
+            setResult,
+            setMessage,
+          }}
+        />
+      )}
+      {page === "url" && (
+        <UrlPage
+          {...{
+            url,
+            setUrl,
+            message,
+            setMessage,
+            analyzeURL,
+            loading,
+            urlResult,
+            setUrlResult,
+            setPage,
+          }}
+        />
+      )}
+      <AuthModal
+        {...{
+          authOpen,
+          setAuthOpen,
+          authMode,
+          setAuthMode,
+          credentials,
+          setCredentials,
+          submitAuth,
+          loading,
+        }}
+      />
+    </>
+  );
 }
 function Header({
   user,
@@ -243,13 +361,11 @@ function Home({
 <ShieldCheck size={54} />
 <span>SPAM<br />SHIELD</span>
 </div>
-<p>Your calm corner for<br />safer inboxes.</p>
+<p>Stay alert<br />Stay protected</p>
 </div>
       <div className="hero-copy">
-<span className="issue">AI SECURITY · 2026 EDITION</span>
-<h1>Browse safely,<br />
-<em>done slowly.</em>
-</h1>
+<span className="issue">AI SECURITY ·</span>
+<h1>Browse safely ·</h1>
 <p>Understand suspicious emails and links before they take you somewhere unsafe.</p>
 <button className="tomato-button" onClick={() => setPage("email")}>Scan an email <ArrowRight size={16} />
 </button>
@@ -258,7 +374,7 @@ function Home({
     <section id="tools" className="tool-intro">
       <div>
 <span className="issue">THE SECURITY DESK</span>
-<h2>Pick a check,<br />take your time.</h2>
+<h2>Pick a check.</h2>
 </div>
       <p>Simple, clear threat checks that help you decide before you click, reply, or share information.</p>
     </section>
@@ -307,69 +423,200 @@ function EmailPage(props) {
     result,
     feedback,
     downloadReport,
+    setUploadedFile,
     user,
     history,
     loadHistory,
-    setPage
+    setResult,
+    setMessage,
+    setPage,
   } = props;
-  return <main className="checker-page">
-<button className="back" onClick={() => setPage("home")}>← Back to home</button>
-<div className="checker-layout">
-<section className="checker-card">
-<span className="issue">EMAIL CHECK</span>
-<h1>Read between<br />the lines.</h1>
-<p>Paste email content, or upload a TXT / EML file.</p>
-<textarea value={email} onChange={event => setEmail(event.target.value)} placeholder="Paste the email content here..." />
-<label className="upload-button">
-<Upload size={16} /> Upload TXT or EML<input type="file" accept=".txt,.eml,text/plain,message/rfc822" onChange={uploadEmail} />
-</label>
-<button className="tomato-button full" disabled={loading} onClick={analyzeEmail}>
-<ScanLine size={17} />{loading ? "Analyzing..." : "Analyze email"}
-</button>{message && <p className="message">{message}
-</p>}{result && <Result {...{
-          result,
-          feedback,
-          downloadReport
-        }} />}
-</section>
-<aside className="checker-aside">
-<Mail />
-<h2>A thoughtful check.</h2>
-<p>TXT files load into the editor. EML files are parsed and analyzed directly.</p>
-<p>{user ? "Your scan is saved to your account." : "Log in to save results and feedback."}
-</p>
-</aside>
-</div>{user && <HistoryList {...{
-      history,
-      loadHistory
-    }} />}
-</main>;
+  return (
+    <main className="checker-page">
+      <button className="back" onClick={() => setPage("home")}>
+        ← Back to home
+      </button>
+      <div className="checker-layout">
+        <section className="checker-card">
+          <span className="issue">EMAIL CHECK</span>
+          <h1>
+            Read between
+            <br />
+            the lines.
+          </h1>
+          <p>Paste email content, or upload a TXT / EML file.</p>
+          <textarea
+            value={email}
+            onChange={(event) => {
+              setEmail(event.target.value);
+              setUploadedFile(null);
+              setResult(null);
+              setMessage("");
+            }}
+            placeholder="Paste the email content here..."
+          />
+          <label className="upload-button">
+            <Upload size={16} /> Upload TXT or EML
+            <input
+              type="file"
+              accept=".txt,.eml,text/plain,message/rfc822"
+              onChange={uploadEmail}
+            />
+          </label>
+          <button
+            className="tomato-button full"
+            disabled={loading}
+            onClick={analyzeEmail}
+          >
+            <ScanLine size={17} />
+            {loading ? "Analyzing..." : "Analyze email"}
+          </button>
+          {message && <p className="message">{message}</p>}
+          {result && (
+            <Result
+              {...{
+                result,
+                feedback,
+                downloadReport,
+              }}
+            />
+          )}
+        </section>
+        <aside className="checker-aside">
+          <Mail />
+          <h2>Check before you trust.</h2>
+          <p>
+            Analyze suspicious emails for phishing patterns and potential
+            threats. Paste text or upload a file for a quick security check.
+          </p>
+          <p>
+            {user
+              ? "Your scan is saved to your account."
+              : "Log in to save results and feedback."}
+          </p>
+        </aside>
+      </div>
+      {user && (
+        <HistoryList
+          {...{
+            history,
+            loadHistory,
+          }}
+        />
+      )}
+    </main>
+  );
 }
 function UrlPage({
   url,
   setUrl,
   message,
   setMessage,
-  setPage
+  analyzeURL,
+  loading,
+  urlResult,
+  setUrlResult,
+  setPage,
 }) {
-  return <main className="checker-page">
-<button className="back" onClick={() => setPage("home")}>← Back to home</button>
-<div className="checker-layout">
-<section className="checker-card">
-<span className="issue">URL CHECK</span>
-<h1>Pause before<br />you follow.</h1>
-<p>This page is ready for your URL model.</p>
-<input className="url-input" value={url} onChange={event => setUrl(event.target.value)} placeholder="https://example.com" />
-<button className="tomato-button full" onClick={() => setMessage(url ? "URL model integration is coming next." : "Please paste a URL first.")}>Analyze URL</button>{message && <p className="message">{message}
-</p>}
-</section>
-<aside className="checker-aside url-aside">
-<Link2 />
-<h2>Link awareness.</h2>
-<span className="pill">MODEL SLOT READY</span>
-</aside>
-</div>
-</main>;
+  return (
+    <main className="checker-page">
+      <button className="back" onClick={() => setPage("home")}>
+        ← Back to home
+      </button>
+
+      <div className="checker-layout">
+        <section className="checker-card">
+          <span className="issue">URL CHECK</span>
+
+          <h1>
+            Pause before
+            <br />
+            you follow.
+          </h1>
+
+          <p>
+            Paste a website link to check whether it appears legitimate or
+            suspicious.
+          </p>
+
+          <input
+            className="url-input"
+            value={url}
+            onChange={(event) => {
+              setUrl(event.target.value);
+              setUrlResult(null);
+              setMessage("");
+            }}
+            placeholder="https://example.com"
+          />
+
+          <button
+            className="tomato-button full"
+            disabled={loading}
+            onClick={analyzeURL}
+          >
+            <ScanLine size={17} />
+            {loading ? "Analyzing URL..." : "Analyze URL"}
+          </button>
+
+          {message && <p className="message">{message}</p>}
+
+          {urlResult && (
+            <section className={`result ${urlResult.risk_level.toLowerCase()}`}>
+              <div className="result-top">
+                <span className="issue">SCAN RESULT</span>
+                <span className="risk">{urlResult.risk_level} Risk</span>
+              </div>
+
+              <h2>{urlResult.prediction}</h2>
+
+              <div className="bars">
+                <label>
+                  <span>Legitimate</span>
+                  <strong>{urlResult.legitimate_probability}%</strong>
+                  <i>
+                    <span
+                      className="sage-fill"
+                      style={{
+                        width: `${urlResult.legitimate_probability}%`,
+                      }}
+                    />
+                  </i>
+                </label>
+
+                <label>
+                  <span>Phishing</span>
+                  <strong>{urlResult.phishing_probability}%</strong>
+                  <i>
+                    <span
+                      style={{
+                        width: `${urlResult.phishing_probability}%`,
+                      }}
+                    />
+                  </i>
+                </label>
+              </div>
+
+              <p>
+                This result is generated by the machine learning model and is
+                not a guarantee that the website is safe.
+              </p>
+            </section>
+          )}
+        </section>
+
+        <aside className="checker-aside url-aside">
+          <Link2 />
+          <h2>Link awareness.</h2>
+          <span className="pill">URL MODEL ACTIVE</span>
+          <p>
+            Check a link before opening it. SpamShield analyzes URL patterns
+            without visiting the website.
+          </p>
+        </aside>
+      </div>
+    </main>
+  );
 }
 function Result({
   result,
@@ -385,12 +632,12 @@ function Result({
 <ul>{result.reasons.map(reason => <li key={reason}>{reason}
 </li>)}
 </ul>
-<div className="feedback">
+{/* <div className="feedback">
 <button onClick={() => feedback("correct")}>
 <ThumbsUp size={15} /> Yes</button>
 <button onClick={() => feedback("incorrect")}>
 <ThumbsDown size={15} /> No</button>
-</div>
+</div> */}
 </section>;
 }
 function HistoryList({

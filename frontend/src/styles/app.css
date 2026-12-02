@@ -777,8 +777,9 @@ nav{
 .editorial-hero{
   padding-top:14px
 }
-
-
 }
 
-
+.bars label > span {
+  background: transparent;
+  height: auto;
+}

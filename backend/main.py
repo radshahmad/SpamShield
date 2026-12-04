@@ -96,6 +96,7 @@ def startup():
         CREATE TABLE IF NOT EXISTS scans (
             id INTEGER PRIMARY KEY,
             user_id INTEGER NOT NULL,
+            scan_type TEXT NOT NULL DEFAULT 'email',
             content_preview TEXT NOT NULL,
             prediction TEXT NOT NULL,
             legitimate_probability REAL NOT NULL,
@@ -106,6 +107,9 @@ def startup():
             created_at TEXT NOT NULL
         );
         """)
+        columns = {row[1] for row in c.execute("PRAGMA table_info(scans)")}
+        if "scan_type" not in columns:
+            c.execute("ALTER TABLE scans ADD COLUMN scan_type TEXT NOT NULL DEFAULT 'email'")
 
 
 # =========================
@@ -334,14 +338,14 @@ def login(data: LoginRequest):
             (data.email.strip().lower(),)
         ).fetchone()
 
-        if (
-            not user
-            or not hmac.compare_digest(
-                hash_password(data.password, user["salt"]),
-                user["password_hash"]
-            )
+        if not user:
+            raise HTTPException(401, "This email is not registered. Please register first.")
+
+        if not hmac.compare_digest(
+            hash_password(data.password, user["salt"]),
+            user["password_hash"]
         ):
-            raise HTTPException(401, "Invalid email or password.")
+            raise HTTPException(401, "Wrong password. Please try again.")
 
         token = secrets.token_urlsafe(32)
 
@@ -415,7 +419,26 @@ def predict_url(data: URLRequest, user=Depends(current_user)):
 
     risk_level = "High" if phishing >= 75 else "Medium" if phishing >= 40 else "Low"
 
+    scan_id = None
+    if user:
+        with db() as c:
+            cursor = c.execute(
+                """
+                INSERT INTO scans (
+                    user_id, scan_type, content_preview, prediction,
+                    legitimate_probability, phishing_probability,
+                    risk_level, reasons, created_at
+                ) VALUES (?, 'url', ?, ?, ?, ?, ?, '', ?)
+                """,
+                (
+                    user["id"], url[:180], prediction, legitimate,
+                    phishing, risk_level, now()
+                )
+            )
+            scan_id = cursor.lastrowid
+
     return {
+        "scan_id": scan_id,
         "prediction": prediction,
         "legitimate_probability": legitimate,
         "phishing_probability": phishing,

@@ -19,6 +19,7 @@ export default function App() {
   const [history, setHistory] = useState([]);
   const [authOpen, setAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState("login");
+  const [authError, setAuthError] = useState("");
   const [credentials, setCredentials] = useState({
     name: "",
     email: "",
@@ -128,6 +129,7 @@ export default function App() {
       }
 
       setUrlResult(data);
+      loadHistory();
     } catch (error) {
       setMessage(error.message || "Could not reach the API.");
     } finally {
@@ -166,39 +168,17 @@ export default function App() {
       return;
     }
 
-    setLoading(true);
-
     try {
-      const formData = new FormData();
-      formData.append("file", file);
-
-      const response = await fetch(`${API}/predict-eml`, {
-        method: "POST",
-        headers: authHeaders(token),
-        body: formData,
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        const detail = data.detail;
-        throw new Error(
-          typeof detail === "string" ? detail : JSON.stringify(detail),
-        );
-      }
-
-      setResult(data);
-      setEmail(`Subject: ${data.subject || ""}\nFrom: ${data.sender || ""}`);
-      setMessage(`Analyzed: ${file.name}`);
-      loadHistory();
-    } catch (error) {
-      setMessage(error.message || "Unable to analyze this EML file.");
-    } finally {
-      setLoading(false);
+      const text = await file.text();
+      setEmail(text);
+      setMessage(`Loaded: ${file.name}. Click Analyze email to scan.`);
+    } catch {
+      setMessage("Unable to read this EML file.");
     }
   };
   const submitAuth = async event => {
     event.preventDefault();
+    setAuthError("");
     setLoading(true);
     try {
       const body = authMode === "register" ? credentials : {
@@ -218,8 +198,9 @@ export default function App() {
       setToken(data.token);
       setUser(data.user);
       setAuthOpen(false);
+      setAuthError("");
     } catch (error) {
-      setMessage(error.message);
+      setAuthError(error.message || "Unable to log in. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -233,6 +214,7 @@ export default function App() {
     setToken("");
     setUser(null);
     setHistory([]);
+    setPage("home");
   };
   const feedback = async value => {
     if (!result?.scan_id) return setMessage("Log in to save feedback.");
@@ -253,6 +235,7 @@ export default function App() {
     loadHistory();
   };
   const downloadReport = () => {
+    if (!user) return;
     const blob = new Blob([JSON.stringify({
       scanned_at: new Date(),
       result
@@ -270,6 +253,9 @@ export default function App() {
       <Header
         user={user}
         onHome={() => setPage("home")}
+        onEmail={() => setPage("email")}
+        onUrl={() => setPage("url")}
+        onProfile={() => { setPage("profile"); loadHistory(); }}
         onAuth={() => setAuthOpen(true)}
         onLogout={logout}
       />
@@ -288,8 +274,6 @@ export default function App() {
             downloadReport,
             setUploadedFile,
             user,
-            history,
-            loadHistory,
             setPage,
             setResult,
             setMessage,
@@ -307,14 +291,20 @@ export default function App() {
             loading,
             urlResult,
             setUrlResult,
+            user,
             setPage,
           }}
         />
+      )}
+      {page === "profile" && user && (
+        <ProfilePage user={user} history={history} loadHistory={loadHistory} setPage={setPage} />
       )}
       <AuthModal
         {...{
           authOpen,
           setAuthOpen,
+          authError,
+          setAuthError,
           authMode,
           setAuthMode,
           credentials,
@@ -329,67 +319,139 @@ export default function App() {
 function Header({
   user,
   onHome,
+  onEmail,
+  onUrl,
+  onProfile,
   onAuth,
   onLogout
 }) {
-  const goToTools = () => {
-    onHome();
-    window.setTimeout(() => document.getElementById("tools")?.scrollIntoView({
-      behavior: "smooth"
-    }), 0);
-  };
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
   return <header>
       <button className="brand" onClick={onHome}>
         <ShieldCheck />SpamShield
       </button>
       <nav>
         <button onClick={onHome}>Home</button>
-        <button onClick={goToTools}>Tools</button>
+        <div className="tools-menu">
+          <button className="tools-trigger" aria-expanded={toolsOpen} aria-haspopup="true" onClick={() => { setToolsOpen(open => !open); setProfileOpen(false); }}>Tools</button>
+          {toolsOpen && <div className="tools-dropdown" role="menu">
+            <button role="menuitem" onClick={() => { setToolsOpen(false); onEmail(); }}>Email scan</button>
+            <button role="menuitem" onClick={() => { setToolsOpen(false); onUrl(); }}>URL scan</button>
+          </div>}
+        </div>
+        {user && <div className="profile-menu">
+          <button className="profile-trigger" aria-expanded={profileOpen} aria-haspopup="true" onClick={() => { setProfileOpen(open => !open); setToolsOpen(false); }}>Profile</button>
+          {profileOpen && <div className="tools-dropdown" role="menu">
+            <button role="menuitem" onClick={() => { setProfileOpen(false); onProfile(); }}>My profile</button>
+            <button role="menuitem" onClick={() => { setProfileOpen(false); onLogout(); }}><LogOut size={14} /> Log out</button>
+          </div>}
+        </div>}
       </nav>
-      {user ? <button className="account-button" onClick={onLogout}>
-          <LogOut size={14} /> Log out
-        </button> : <button className="account-button" onClick={onAuth}>Log in / Register</button>}
+      {!user && <button className="account-button" onClick={onAuth}>Log in / Register</button>}
     </header>;
+}
+function ProfilePage({ user, history, loadHistory, setPage }) {
+  return <main className="profile-page">
+    <button className="back" onClick={() => setPage("home")}>← Back to home</button>
+    <section className="profile-card">
+      <span className="issue">YOUR ACCOUNT</span>
+      <h1>Profile</h1>
+      <div className="profile-details">
+        <p><strong>Name</strong><span>{user.name}</span></p>
+        <p><strong>Email</strong><span>{user.email}</span></p>
+      </div>
+    </section>
+    <section className="profile-card profile-history">
+      <div className="history-title">
+        <History size={19} />
+        <h2>Scan history</h2>
+        <button className="text-link" onClick={loadHistory}>Refresh history</button>
+      </div>
+      {history.length ? history.map(item => <article className="profile-scan" key={item.id}>
+        <div>
+          <span className="pill">{(item.scan_type || "email").toUpperCase()} SCAN</span>
+          <strong className={`risk ${item.risk_level.toLowerCase()}`}>{item.risk_level} risk</strong>
+          <h3>{item.prediction}</h3>
+          <p>{item.content_preview}</p>
+          <small>{new Date(item.created_at).toLocaleString()}</small>
+        </div>
+        <div className="profile-probability">
+          <span>Phishing {item.phishing_probability}%</span>
+          <span>Legitimate {item.legitimate_probability}%</span>
+        </div>
+      </article>) : <p className="empty-history">No saved scans yet. Your email scans will appear here when you analyze them while logged in.</p>}
+    </section>
+  </main>;
 }
 function Home({
   setPage
 }) {
-  return <main>
-    <section className="editorial-hero">
-      <div className="hero-image">
-<div className="image-mark">
-<ShieldCheck size={54} />
-<span>SPAM<br />SHIELD</span>
-</div>
-<p>Stay alert<br />Stay protected</p>
-</div>
-      <div className="hero-copy">
-<span className="issue">AI SECURITY ·</span>
-<h1>Browse safely ·</h1>
-<p>Understand suspicious emails and links before they take you somewhere unsafe.</p>
-<button className="tomato-button" onClick={() => setPage("email")}>Scan an email <ArrowRight size={16} />
-</button>
-</div>
-    </section>
-    <section id="tools" className="tool-intro">
-      <div>
-<span className="issue">THE SECURITY DESK</span>
-<h2>Pick a check.</h2>
-</div>
-      <p>Simple, clear threat checks that help you decide before you click, reply, or share information.</p>
-    </section>
-    <section className="tool-grid">
-<Tool icon={<Mail />} title="Email scan" note="Available now" action="Check email" onClick={() => setPage("email")} />
-<Tool icon={<Link2 />} title="URL scan" note="Ready for model" action="Check a link" onClick={() => setPage("url")} />
-</section>
-    <section className="bottom-note">
-<History />
-<div>
-<h2>Security starts with awareness.</h2>
-<p>Take a moment to assess suspicious content before acting on it.</p>
-</div>
-</section>
-  </main>;
+  return (
+    <main>
+      <section className="editorial-hero">
+        <div className="hero-image">
+          <div className="image-mark">
+            <ShieldCheck size={54} />
+            <span>
+              SPAM
+              <br />
+              SHIELD
+            </span>
+          </div>
+          <p>
+            Stay alert
+            <br />
+            Stay protected
+          </p>
+        </div>
+        <div className="hero-copy">
+          <span className="issue">AI SECURITY ·</span>
+          <h1>Browse safely ·</h1>
+          <p>
+            Understand suspicious emails and links before they take you
+            somewhere unsafe.
+          </p>
+          <button className="tomato-button" onClick={() => setPage("email")}>
+            Scan an email <ArrowRight size={16} />
+          </button>
+        </div>
+      </section>
+      <section id="tools" className="tool-intro">
+        <div>
+          <span className="issue">THE SECURITY DESK</span>
+          <h2>Pick a check.</h2>
+        </div>
+        <p>
+          Simple, clear threat checks that help you decide before you click,
+          reply, or share information.
+        </p>
+      </section>
+      <section className="tool-grid">
+        <Tool
+          icon={<Mail />}
+          title="Email scan"
+          note="Available now"
+          action="Check email"
+          onClick={() => setPage("email")}
+        />
+        <Tool
+          icon={<Link2 />}
+          title="URL scan"
+          note="Available now"
+          action="Check a link"
+          onClick={() => setPage("url")}
+        />
+      </section>
+      <section className="bottom-note">
+        <History />
+        <div>
+          <h2>Security starts with awareness.</h2>
+          <p>Take a moment to assess suspicious content before acting on it.</p>
+        </div>
+      </section>
+    </main>
+  );
 }
 function Tool({
   icon,
@@ -425,8 +487,6 @@ function EmailPage(props) {
     downloadReport,
     setUploadedFile,
     user,
-    history,
-    loadHistory,
     setResult,
     setMessage,
     setPage,
@@ -478,6 +538,7 @@ function EmailPage(props) {
                 result,
                 feedback,
                 downloadReport,
+                user,
               }}
             />
           )}
@@ -496,14 +557,6 @@ function EmailPage(props) {
           </p>
         </aside>
       </div>
-      {user && (
-        <HistoryList
-          {...{
-            history,
-            loadHistory,
-          }}
-        />
-      )}
     </main>
   );
 }
@@ -516,6 +569,7 @@ function UrlPage({
   loading,
   urlResult,
   setUrlResult,
+  user,
   setPage,
 }) {
   return (
@@ -621,13 +675,26 @@ function UrlPage({
 function Result({
   result,
   feedback,
-  downloadReport
+  downloadReport,
+  user
 }) {
   return <section className="result">
-<button className="text-link" onClick={downloadReport}>
+{user && <button className="text-link" onClick={downloadReport}>
 <Download size={15} /> Download report</button>
+}
 <h2>{result.prediction} · {result.risk_level} risk</h2>
-<p>Phishing probability: {result.phishing_probability}%</p>
+<div className="bars">
+<label>
+<span>Legitimate probability</span>
+<strong>{result.legitimate_probability}%</strong>
+<i><span className="sage-fill" style={{width: `${result.legitimate_probability}%`}} /></i>
+</label>
+<label>
+<span>Phishing probability</span>
+<strong>{result.phishing_probability}%</strong>
+<i><span style={{width: `${result.phishing_probability}%`}} /></i>
+</label>
+</div>
 <h3>What we noticed</h3>
 <ul>{result.reasons.map(reason => <li key={reason}>{reason}
 </li>)}
@@ -639,6 +706,28 @@ function Result({
 <ThumbsDown size={15} /> No</button>
 </div> */}
 </section>;
+}
+function DetailedHistoryList({ history, loadHistory }) {
+  return <section className="history">
+    <div className="history-title">
+      <History size={19} />
+      <h2>Scan history</h2>
+      <button className="text-link" onClick={loadHistory}>Refresh history</button>
+    </div>
+    {history.length ? history.map(item => <article className="history-item" key={item.id}>
+      <div className="history-content">
+        <span className="pill">{(item.scan_type || "email").toUpperCase()} SCAN</span>
+        <strong className={`risk ${item.risk_level.toLowerCase()}`}>{item.risk_level} risk</strong>
+        <h3>{item.prediction}</h3>
+        <p>{item.content_preview}</p>
+        <small>{new Date(item.created_at).toLocaleString()}</small>
+      </div>
+      <div className="history-probability">
+        <span>Phishing: {item.phishing_probability}%</span>
+        <span>Legitimate: {item.legitimate_probability}%</span>
+      </div>
+    </article>) : <p className="empty-history">No saved scans yet. Scans you run while logged in will appear here.</p>}
+  </section>;
 }
 function HistoryList({
   history,
@@ -652,6 +741,8 @@ function HistoryList({
 function AuthModal({
   authOpen,
   setAuthOpen,
+  authError,
+  setAuthError,
   authMode,
   setAuthMode,
   credentials,
@@ -662,7 +753,7 @@ function AuthModal({
   if (!authOpen) return null;
   return <div className="modal-wrap">
 <form className="modal" onSubmit={submitAuth}>
-<button type="button" className="close" onClick={() => setAuthOpen(false)}>
+<button type="button" className="close" onClick={() => { setAuthOpen(false); setAuthError(""); }}>
 <X />
 </button>
 <h2>{authMode === "login" ? "Welcome back" : "Create account"}
@@ -670,17 +761,18 @@ function AuthModal({
         ...credentials,
         name: e.target.value
       })} />}
-<input type="email" placeholder="Email address" required value={credentials.email} onChange={e => setCredentials({
+<input type="email" placeholder="Email address" required value={credentials.email} onChange={e => { setAuthError(""); setCredentials({
         ...credentials,
         email: e.target.value
-      })} />
-<input type="password" minLength="8" placeholder="Password" required value={credentials.password} onChange={e => setCredentials({
+      }); }} />
+<input type="password" minLength="8" placeholder="Password" required value={credentials.password} onChange={e => { setAuthError(""); setCredentials({
         ...credentials,
         password: e.target.value
-      })} />
+      }); }} />
 <button className="tomato-button full" disabled={loading}>{authMode === "login" ? "Log in" : "Create account"}
 </button>
-<button type="button" className="text-link" onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}>Switch to {authMode === "login" ? "register" : "login"}
+{authError && <p className="auth-error" role="alert">{authError}</p>}
+<button type="button" className="text-link" onClick={() => { setAuthError(""); setAuthMode(authMode === "login" ? "register" : "login"); }}>Switch to {authMode === "login" ? "register" : "login"}
 </button>
 </form>
 </div>;
